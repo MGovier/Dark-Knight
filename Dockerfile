@@ -12,7 +12,7 @@ COPY --chown=65532:65532 frontend/ ./
 RUN npm run build
 
 # Stage 2: Build backend as a static binary, so it can run on the static image.
-FROM cgr.dev/chainguard/go:latest@sha256:6cb5a7c7770325e11dac1b5a4908a47cf7c83110724ace6341ecd1518d5e7378 AS backend
+FROM cgr.dev/chainguard/go:latest@sha256:b1a98d21d651e3dd0befbb97d467ead2854309e6abba271d6d71af303cc6fea1 AS backend
 WORKDIR /app
 COPY backend/go.mod backend/go.sum ./
 RUN go mod download
