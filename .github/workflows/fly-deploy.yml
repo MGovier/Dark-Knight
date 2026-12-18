@@ -1,0 +1,73 @@
+# See https://fly.io/docs/app-guides/continuous-deployment-with-github-actions/
+
+name: Fly Deploy
+on:
+  push:
+    branches:
+      - main
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: Run tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          # Latest stable Go, matching the cgr.dev/chainguard/go:latest build
+          # image. go.mod's "go" line is only a minimum, so using it here
+          # would test and scan with an unpatched toolchain.
+          go-version: stable
+          check-latest: true
+          cache-dependency-path: backend/go.sum
+      - run: go test -race ./...
+        working-directory: backend
+      - name: Check Go vulnerabilities
+        run: go run golang.org/x/vuln/cmd/govulncheck@latest ./...
+        working-directory: backend
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '26'
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - run: npm ci
+        working-directory: frontend
+      - run: npm run build
+        working-directory: frontend
+      - name: Check npm vulnerabilities
+        run: npm audit --audit-level=high
+        working-directory: frontend
+
+  docker:
+    name: Build container image
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      # Builds the image Fly deploys, so a Dependabot update to a pinned base
+      # image digest is checked before it reaches main.
+      - run: docker build -t dark-knight:ci .
+      - name: Smoke test
+        run: |
+          docker run -d --name dark-knight -p 8080:8080 dark-knight:ci
+          for i in $(seq 1 20); do curl -fsS -o /dev/null http://localhost:8080/ && break; sleep 1; done
+          curl -fsS http://localhost:8080/ | grep -q '<div id="root">'
+          curl -fsS -o /dev/null -X POST -H 'Content-Type: application/json' \
+            -d '{"playerName":"CI"}' http://localhost:8080/api/games
+          docker logs dark-knight
+
+  deploy:
+    name: Deploy app
+    needs: [test, docker]
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    concurrency: deploy-group    # optional: ensure only one action runs at a time
+    steps:
+      - uses: actions/checkout@v7
+      - uses: superfly/flyctl-actions/setup-flyctl@v1
+      - run: flyctl deploy --remote-only
+        env:
+          FLY_API_TOKEN: ${{ secrets.FLY_API_TOKEN }}
