@@ -6,6 +6,7 @@ import (
 	"errors"
 	"log"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/coder/websocket"
@@ -14,10 +15,15 @@ import (
 // writeTimeout bounds how long a single message write may take.
 const writeTimeout = 10 * time.Second
 
-// sendQueueSize is how many messages may wait to be written to one client.
-// A client that falls this far behind is disconnected (it may reconnect and
-// be sent the whole state again), so it can't hold up the game.
-const sendQueueSize = 256
+// A client may have at most sendQueueSize messages, and at most
+// maxQueuedBytes of them, waiting to be written. A client that falls further
+// behind is disconnected (it may reconnect and be sent the whole state
+// again), so it can't hold up the game or hold on to unbounded memory. A
+// message is always queued when the queue is empty, however large.
+const (
+	sendQueueSize  = 256
+	maxQueuedBytes = 8 << 20
+)
 
 // TooSlow is the reason given when a client is disconnected for not reading
 // its messages. It is not a policy violation, so the frontend reconnects.
@@ -32,8 +38,9 @@ type Client struct {
 	GameCode string
 	conn     *websocket.Conn
 
-	out  chan []byte
-	done chan struct{} // closed when the connection is to be closed
+	out    chan []byte
+	queued atomic.Int64  // bytes in out
+	done   chan struct{} // closed when the connection is to be closed
 
 	closeOnce   sync.Once
 	closeStatus websocket.StatusCode
@@ -73,10 +80,19 @@ func (c *Client) SendRaw(data []byte) error {
 		return errClosed
 	default:
 	}
+	// Concurrent senders may each pass this check, so the byte limit can
+	// be overshot by a few messages; it only needs to bound memory.
+	n := int64(len(data))
+	if q := c.queued.Load(); q > 0 && q+n > maxQueuedBytes {
+		c.closeWith(websocket.StatusTryAgainLater, TooSlow)
+		return errTooSlow
+	}
+	c.queued.Add(n)
 	select {
 	case c.out <- data:
 		return nil
 	default:
+		c.queued.Add(-n)
 		c.closeWith(websocket.StatusTryAgainLater, TooSlow)
 		return errTooSlow
 	}
@@ -111,6 +127,7 @@ func (c *Client) writeLoop() {
 // write writes one message. On failure the connection is closed at once,
 // which ends the client's read loop.
 func (c *Client) write(data []byte) bool {
+	defer c.queued.Add(-int64(len(data)))
 	ctx, cancel := context.WithTimeout(context.Background(), writeTimeout)
 	defer cancel()
 	if err := c.conn.Write(ctx, websocket.MessageText, data); err != nil {

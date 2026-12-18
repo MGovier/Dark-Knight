@@ -5,6 +5,11 @@ primary_region = 'lhr'
 
 [build]
 
+[env]
+  # Refuse to start without CLOUDFLARE_ORIGIN_SECRET (a Fly secret), so the
+  # app can't run reachable around Cloudflare by mistake.
+  REQUIRE_CLOUDFLARE = 'true'
+
 [http_service]
   internal_port = 8080
   force_https = true

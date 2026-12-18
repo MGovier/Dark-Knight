@@ -69,6 +69,36 @@ func TestSlowClientDoesNotBlockSenders(t *testing.T) {
 	}
 }
 
+// stalled returns a client whose writer isn't running, as if its browser had
+// stopped reading and the socket buffers were full.
+func stalled() *Client {
+	return &Client{out: make(chan []byte, sendQueueSize), done: make(chan struct{})}
+}
+
+// TestQueueBytesAreCapped checks that the server holds at most about
+// maxQueuedBytes for a client that has stopped reading, and that a single
+// larger message still goes to a client that is keeping up.
+func TestQueueBytesAreCapped(t *testing.T) {
+	c := stalled()
+	mb := make([]byte, 1<<20)
+	for i := range maxQueuedBytes / len(mb) {
+		if err := c.SendRaw(mb); err != nil {
+			t.Fatalf("message %d refused: %v", i+1, err)
+		}
+	}
+	if err := c.SendRaw(mb); err != errTooSlow {
+		t.Fatalf("message past the byte cap: err = %v, want errTooSlow", err)
+	}
+	if c.closeStatus != websocket.StatusTryAgainLater {
+		t.Errorf("close status %v", c.closeStatus)
+	}
+
+	c = stalled()
+	if err := c.SendRaw(make([]byte, 2*maxQueuedBytes)); err != nil {
+		t.Errorf("a large message to an empty queue was refused: %v", err)
+	}
+}
+
 // TestDisconnectSendsReasonFirst checks that a kicked player gets the
 // message saying why before the connection closes.
 func TestDisconnectSendsReasonFirst(t *testing.T) {

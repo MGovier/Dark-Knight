@@ -100,6 +100,9 @@ func main() {
 		}
 		router = api.RequireCloudflareMiddleware(ipResolver, secret, router)
 		log.Printf("Only accepting requests from Cloudflare with the %s header", api.OriginAuthHeader)
+	} else if envBool("REQUIRE_CLOUDFLARE") {
+		// Set in fly.toml, so production never runs open by mistake.
+		log.Fatal("REQUIRE_CLOUDFLARE is set but CLOUDFLARE_ORIGIN_SECRET isn't: set it with `fly secrets set CLOUDFLARE_ORIGIN_SECRET=...`")
 	} else {
 		log.Printf("No CLOUDFLARE_ORIGIN_SECRET set — requests that bypass Cloudflare are allowed")
 	}
@@ -117,6 +120,19 @@ func main() {
 	if err := srv.ListenAndServe(); err != nil {
 		log.Fatal(err)
 	}
+}
+
+// envBool reads a true/false environment variable; unset is false.
+func envBool(name string) bool {
+	v := os.Getenv(name)
+	if v == "" {
+		return false
+	}
+	b, err := strconv.ParseBool(v)
+	if err != nil {
+		log.Fatalf("%s must be true or false, not %q", name, v)
+	}
+	return b
 }
 
 func envInt(name string, def int) int {
