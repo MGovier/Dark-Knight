@@ -50,6 +50,12 @@ func (g *Game) handleStart(p *Player) error {
 	if len(g.players) > g.seatCount {
 		return errors.New("too many knights for the council")
 	}
+	// Each game costs AI calls, so "play again" counts against the same
+	// daily limit as creating a game.
+	if g.games > 0 && g.startLimit != nil && !g.startLimit(p.IP) {
+		return ErrDailyLimit
+	}
+	g.games++
 	g.fillWithAI()
 	g.rng.Shuffle(len(g.players), func(i, j int) { g.players[i], g.players[j] = g.players[j], g.players[i] })
 	for i, q := range g.players {
@@ -69,6 +75,7 @@ func (g *Game) handleStart(p *Player) error {
 	g.thoughts = nil
 	g.notes = make([][]string, g.seatCount)
 	g.seq = 0
+	g.aiCalls = 0
 	for _, q := range g.players {
 		g.send(q.ID, OutgoingMessage{Type: MsgChronicle, Data: map[string]any{"entries": []entryView{}, "reset": true}})
 	}
@@ -150,6 +157,9 @@ func (g *Game) handleMove(p *Player, msg IncomingMessage) error {
 	case MsgReady:
 		if e.Phase != rules.PhaseDebate || !e.Alive[p.Seat] {
 			return rules.ErrWrongPhase
+		}
+		if g.ready[p.Seat] {
+			return nil // already ready: nothing changes, so nothing to send
 		}
 		g.ready[p.Seat] = true
 		g.maybeEndDebate()

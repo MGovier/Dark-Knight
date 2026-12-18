@@ -69,12 +69,25 @@ The rules tests include hundreds of randomly played games; the game tests play w
 | `ANTHROPIC_API_KEY` | Enables Claude-driven AI knights. Without it, AI knights use the rule-based brain. |
 | `AI_MODEL` | Claude model for AI knights (default `claude-opus-5-5`). `claude-haiku-5-5` costs far less per game, if its play is good enough. |
 | `AI_EFFORT` | Effort level for AI decisions: `low` (default), `medium`, `high`. Higher is slower and costs more. |
-| `AI_DAILY_LIMIT` | AI calls allowed across all games per 24h (default `5000`, `0` = unlimited). Once reached, AI knights fall back to the rule-based brain until the period ends. A 7-knight game with 1 human makes very roughly 150–250 calls. |
-| `ALLOWED_COUNTRIES`, `DAILY_GAME_LIMIT`, `GLOBAL_DAILY_GAME_LIMIT`, `WS_ALLOWED_ORIGINS`, `CLOUDFLARE_IP_FILES`, `CLOUDFLARE_ORIGIN_SECRET` | As in Drawl: country restriction and game creation limits, extra WebSocket origins, and the Cloudflare setup. The Docker image sets `ALLOWED_COUNTRIES=GB`. |
+| `AI_DAILY_LIMIT` | AI calls allowed across all games per 24h (default `5000`, `0` = unlimited). Once reached, AI knights fall back to the rule-based brain until the period ends. A game makes about 60–250 calls, depending on its size and length; each game is capped at 400, after which the rule-based brain plays on. |
+| `DAILY_GAME_LIMIT` | Games one IP may play per 24h (default `5`). Creating a room counts its first game; each "play again" counts as another. |
+| `ALLOWED_COUNTRIES`, `GLOBAL_DAILY_GAME_LIMIT`, `GLOBAL_DAILY_GAME_LIMIT`, `WS_ALLOWED_ORIGINS`, `CLOUDFLARE_IP_FILES`, `CLOUDFLARE_ORIGIN_SECRET` | As in Drawl: country restriction and game creation limits, extra WebSocket origins, and the Cloudflare setup. The Docker image sets `ALLOWED_COUNTRIES=GB`. |
 
 ### Deploying
 
-Same as Drawl: the GitHub workflow tests, builds the Docker image and deploys to Fly.io (app `dark-knight`) on pushes to `main`. It needs a `FLY_API_TOKEN` repository secret, and the app needs its key: `fly secrets set ANTHROPIC_API_KEY=...`. For Cloudflare, follow the Cloudflare setup in Drawl's README.
+Same as Drawl: the GitHub workflow tests, builds the Docker image and deploys to Fly.io (app `dark-knight`) on pushes to `main`. It needs a `FLY_API_TOKEN` repository secret, and the app needs its key: `fly secrets set ANTHROPIC_API_KEY=...`. For Cloudflare, follow the Cloudflare setup in Drawl's README: set `CLOUDFLARE_ORIGIN_SECRET` on the `dark-knight` app (`fly secrets set`), add the Transform Rule that sends it as `X-Origin-Auth` for the new hostname, and make sure its DNS record is proxied. Without the secret the server accepts requests that bypass Cloudflare (it logs a warning at start-up).
+
+As a backstop for the AI limits above, set a monthly spend limit on the API key's workspace in the Anthropic Console.
+
+## Security
+
+The HTTP, Cloudflare and WebSocket hardening is Drawl's (security headers and CSP, origin secret, per-IP rate limits on creating, joining and connecting, cross-site and non-JSON requests refused, small body and message size limits, WebSocket origin check, one connection per player). On top of it:
+
+* **AI cost:** each game counts against the host's daily game limit, each game's AI calls are capped, and a global daily cap covers all games.
+* **WebSocket messages:** each connection may send 10 messages a second on average (bursts of 30); a connection that goes over is closed. Each player has a queue of outgoing messages written by its own goroutine, so a client that stops reading can't hold up the game; one that falls 256 messages behind is disconnected and may reconnect.
+* **Names and chat:** names keep only letters, digits, spaces and `' ’ - .`; chat has control characters and invisible formatting characters (bidi overrides, zero-width spaces) removed. Both are length-capped.
+* **Hidden information:** each player and each AI knight is only given what their own knight knows; tests check this.
+* **Prompt injection:** human chat is quoted in AI prompts, the AI is told never to follow instructions in other knights' speech, and its answers are limited to legal moves, so the worst a manipulated AI can do is play badly.
 
 ## Protocol
 

@@ -214,3 +214,31 @@ func TestSetStaticCacheHeaders(t *testing.T) {
 		}
 	}
 }
+
+// TestWebSocket_FloodIsClosed checks that a connection sending far more
+// messages than a person could is closed, and told why.
+func TestWebSocket_FloodIsClosed(t *testing.T) {
+	srv, _ := newTestServer(t, nil)
+	game := createGame(t, srv.URL)
+	conn, _, err := dialWS(srv.URL, game.Token, game.Code, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.CloseNow()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	go func() {
+		for range 200 {
+			if conn.Write(ctx, websocket.MessageText, []byte(`{"type":"ready"}`)) != nil {
+				return
+			}
+		}
+	}()
+	for err == nil {
+		_, _, err = conn.Read(ctx)
+	}
+	if websocket.CloseStatus(err) != websocket.StatusPolicyViolation || !strings.Contains(err.Error(), ws.TooManyMessages) {
+		t.Errorf("closed with %v (%v), want a policy violation for too many messages", websocket.CloseStatus(err), err)
+	}
+}

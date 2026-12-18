@@ -37,6 +37,8 @@ type Player struct {
 	Name  string `json:"name"`
 	Human bool   `json:"human"`
 	Token string `json:"-"`
+	// IP is the address a human joined from, for the daily game limit.
+	IP string `json:"-"`
 	// Seat is the player's seat at the council, or -1 in the lobby.
 	Seat   int    `json:"seat"`
 	Colour string `json:"colour"`
@@ -71,24 +73,61 @@ func newAIPlayer(p *agent.Persona) *Player {
 	}
 }
 
-// CleanName tidies a player name: control characters removed, spaces
-// collapsed, and at most MaxNameLen characters.
+// CleanName tidies a player name: it keeps only letters, digits, spaces and
+// the punctuation names use (' ’ - .), collapses spaces, and allows at most
+// MaxNameLen characters. Everything else is dropped, including invisible
+// characters that would let a name look like another ("Ann" and "Ann" with a
+// zero-width space) and right-to-left overrides that would reverse the text
+// around it. Names also go into the AI knights' prompts, where this keeps
+// them from carrying quotes or other markup.
 func CleanName(s string) string {
-	return Truncate(strings.Join(strings.Fields(stripControl(s)), " "), MaxNameLen)
-}
-
-// CleanChat tidies a chat message the same way, to MaxChatLen characters.
-func CleanChat(s string) string {
-	return Truncate(strings.Join(strings.Fields(stripControl(s)), " "), MaxChatLen)
-}
-
-func stripControl(s string) string {
-	return strings.Map(func(r rune) rune {
-		if unicode.IsControl(r) || r == utf8.RuneError {
+	s = strings.Map(func(r rune) rune {
+		switch {
+		case invisibleLetter(r):
+			return -1
+		case unicode.IsLetter(r), unicode.IsDigit(r):
+			return r
+		case r == '\'' || r == '’' || r == '-' || r == '.':
+			return r
+		case unicode.IsSpace(r):
 			return ' '
+		}
+		return -1
+	}, s)
+	return Truncate(strings.Join(strings.Fields(s), " "), MaxNameLen)
+}
+
+// CleanChat tidies a chat message: control and invisible formatting
+// characters removed, spaces collapsed, and at most MaxChatLen characters.
+func CleanChat(s string) string {
+	s = strings.Map(func(r rune) rune {
+		switch {
+		case unicode.IsControl(r) || r == utf8.RuneError:
+			return ' '
+		case unicode.Is(unicode.Cf, r) && !emojiFormat(r):
+			// Bidi overrides, zero-width spaces and the like.
+			return -1
 		}
 		return r
 	}, s)
+	return Truncate(strings.Join(strings.Fields(s), " "), MaxChatLen)
+}
+
+// emojiFormat reports whether r is a formatting character that emoji are
+// built with: the zero-width joiner (👨‍👩‍👧) and the tag characters of
+// flags such as England's and Scotland's.
+func emojiFormat(r rune) bool {
+	return r == '\u200d' || (r >= 0xe0020 && r <= 0xe007f)
+}
+
+// invisibleLetter reports whether r is one of the blank characters Unicode
+// counts as a letter.
+func invisibleLetter(r rune) bool {
+	switch r {
+	case '\u115f', '\u1160', '\u3164', '\uffa0':
+		return true
+	}
+	return false
 }
 
 // Truncate shortens s to at most n characters without splitting a multi-byte

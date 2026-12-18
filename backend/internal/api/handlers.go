@@ -25,6 +25,10 @@ type Handlers struct {
 	GameLimit        *RateLimiter // nil = no limit on game creation
 }
 
+// errNameRequired is the answer to a name with no letters or digits left
+// once it is cleaned.
+const errNameRequired = "please choose a name with letters or numbers"
+
 type createGameRequest struct {
 	PlayerName string `json:"playerName"`
 }
@@ -51,7 +55,7 @@ func (h *Handlers) CreateGame(w http.ResponseWriter, r *http.Request) {
 
 	req.PlayerName = game.CleanName(req.PlayerName)
 	if req.PlayerName == "" {
-		httpError(w, "name required", http.StatusBadRequest)
+		httpError(w, errNameRequired, http.StatusBadRequest)
 		return
 	}
 
@@ -62,6 +66,7 @@ func (h *Handlers) CreateGame(w http.ResponseWriter, r *http.Request) {
 	}
 
 	host := game.NewHumanPlayer(req.PlayerName)
+	host.IP = ip
 	send := func(playerID string, msg game.OutgoingMessage) {
 		h.Registry.SendTo(playerID, msg)
 	}
@@ -73,6 +78,11 @@ func (h *Handlers) CreateGame(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	gameCode := g.Code
+	if h.GameLimit != nil {
+		// Creating the room counted its first game; every later one
+		// ("play again") counts against the host's daily limit too.
+		g.SetStartLimit(h.GameLimit.Allow)
+	}
 	g.SetOnRemove(func(playerID string) {
 		go h.Registry.Disconnect(playerID, "you were removed from the game")
 	})
@@ -125,8 +135,12 @@ func (h *Handlers) JoinGame(w http.ResponseWriter, r *http.Request) {
 	}
 	req.PlayerName = game.CleanName(req.PlayerName)
 	req.Code = strings.ToUpper(strings.TrimSpace(req.Code))
-	if req.PlayerName == "" || req.Code == "" {
-		httpError(w, "name and code required", http.StatusBadRequest)
+	if req.PlayerName == "" {
+		httpError(w, errNameRequired, http.StatusBadRequest)
+		return
+	}
+	if req.Code == "" {
+		httpError(w, "code required", http.StatusBadRequest)
 		return
 	}
 
@@ -137,6 +151,8 @@ func (h *Handlers) JoinGame(w http.ResponseWriter, r *http.Request) {
 	}
 
 	player := game.NewHumanPlayer(req.PlayerName)
+	ip, _ := h.IP.Resolve(r)
+	player.IP = ip
 	if err := g.HandleJoin(player); err != nil {
 		status := http.StatusConflict
 		if !errors.Is(err, game.ErrGameStarted) && !errors.Is(err, game.ErrGameFull) {

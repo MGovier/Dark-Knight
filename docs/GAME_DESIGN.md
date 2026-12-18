@@ -293,6 +293,10 @@ calls per round (votes, decisions and debate lines). Costs are bounded by:
 * skipping the LLM for forced decisions;
 * per-phase chat caps and a global daily call budget (`AI_DAILY_LIMIT`), as
   in Drawl;
+* a cap of 400 AI calls per game (a game takes about 60–250), after which
+  the rule-based brain plays on;
+* every game, including "play again", counting against the host's daily
+  game limit (`DAILY_GAME_LIMIT`);
 * a configurable model (`AI_MODEL`).
 
 ## 9. Screens (graphically basic for now)

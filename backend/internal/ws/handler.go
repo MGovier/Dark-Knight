@@ -5,6 +5,7 @@ import (
 	"darkknight/internal/hub"
 	"log"
 	"net/http"
+	"time"
 
 	"github.com/coder/websocket"
 )
@@ -18,7 +19,38 @@ const maxMessageBytes = 16 * 1024
 const (
 	InvalidSession     = "invalid session"
 	ConnectedElsewhere = "connected elsewhere"
+	TooManyMessages    = "too many messages"
 )
+
+// A connection may send msgRate messages a second on average, in bursts of
+// up to msgBurst (a reconnecting browser sends the moves it held all at
+// once). A person never comes close; a client that goes over is closed, so
+// one connection can't keep the game busy or make it broadcast endlessly.
+const (
+	msgRate  = 10
+	msgBurst = 30
+)
+
+// tokenBucket is a per-connection message rate limiter. It is only used by
+// the connection's read loop, so needs no lock.
+type tokenBucket struct {
+	tokens float64
+	last   time.Time
+}
+
+func newTokenBucket(now time.Time) *tokenBucket {
+	return &tokenBucket{tokens: msgBurst, last: now}
+}
+
+func (b *tokenBucket) allow(now time.Time) bool {
+	b.tokens = min(msgBurst, b.tokens+now.Sub(b.last).Seconds()*msgRate)
+	b.last = now
+	if b.tokens < 1 {
+		return false
+	}
+	b.tokens--
+	return true
+}
 
 type Handler struct {
 	Hub      *hub.Hub
@@ -88,12 +120,18 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 
 	ctx := r.Context()
+	limit := newTokenBucket(time.Now())
 	for {
 		msg, err := client.ReadMessage(ctx)
 		if err != nil {
 			if ctx.Err() == nil && websocket.CloseStatus(err) == -1 {
 				log.Printf("read error from %s: %v", player.ID, err)
 			}
+			return
+		}
+		if !limit.allow(time.Now()) {
+			log.Printf("[ws] closing %s in game %s: too many messages", player.ID, gameCode)
+			client.CloseWith(TooManyMessages)
 			return
 		}
 		g.HandleMessage(player.ID, msg)

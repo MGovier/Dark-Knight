@@ -29,6 +29,7 @@ const DefaultSeats = 7
 var (
 	ErrGameStarted = errors.New("game already started")
 	ErrGameFull    = errors.New("game is full")
+	ErrDailyLimit  = errors.New("daily game limit reached, try again tomorrow")
 )
 
 // Stage is the stage of a game room.
@@ -131,6 +132,16 @@ type Game struct {
 	cancel  context.CancelFunc
 	stopped bool
 
+	// games counts the games started in this room. startLimit, if set, is
+	// asked (with the host's IP) before every game after the first, which
+	// was already counted when the room was created; it reports whether the
+	// host may start another.
+	games      int
+	startLimit func(ip string) bool
+	// aiCalls counts the calls to the brain this game, which are capped at
+	// maxAICallsPerGame.
+	aiCalls int
+
 	// onRemove is called (with the lock held) when a player is kicked, so the
 	// connection layer can drop their connection.
 	onRemove func(playerID string)
@@ -169,6 +180,14 @@ func NewGame(code string, host *Player, send SendFunc, brain agent.Brain) *Game 
 		lastChat:       make(map[string]time.Time),
 	}
 	return g
+}
+
+// SetStartLimit registers the check made before each game after the first.
+// It is called with the game lock held, so it must not block.
+func (g *Game) SetStartLimit(fn func(ip string) bool) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.startLimit = fn
 }
 
 // SetOnRemove registers a callback run when a player is kicked. It is called

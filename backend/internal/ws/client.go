@@ -3,6 +3,7 @@ package ws
 import (
 	"context"
 	"darkknight/internal/game"
+	"errors"
 	"log"
 	"sync"
 	"time"
@@ -13,19 +14,42 @@ import (
 // writeTimeout bounds how long a single message write may take.
 const writeTimeout = 10 * time.Second
 
+// sendQueueSize is how many messages may wait to be written to one client.
+// A client that falls this far behind is disconnected (it may reconnect and
+// be sent the whole state again), so it can't hold up the game.
+const sendQueueSize = 256
+
+// TooSlow is the reason given when a client is disconnected for not reading
+// its messages. It is not a policy violation, so the frontend reconnects.
+const TooSlow = "connection too slow"
+
+// Client is one player's connection. Messages are queued and written by the
+// client's own goroutine, so sending never blocks the caller: the game sends
+// while holding its lock, and one client that stops reading must not stall
+// the game for everyone else.
 type Client struct {
 	PlayerID string
 	GameCode string
 	conn     *websocket.Conn
-	mu       sync.Mutex
+
+	out  chan []byte
+	done chan struct{} // closed when the connection is to be closed
+
+	closeOnce   sync.Once
+	closeStatus websocket.StatusCode
+	closeReason string
 }
 
 func NewClient(playerID, gameCode string, conn *websocket.Conn) *Client {
-	return &Client{
+	c := &Client{
 		PlayerID: playerID,
 		GameCode: gameCode,
 		conn:     conn,
+		out:      make(chan []byte, sendQueueSize),
+		done:     make(chan struct{}),
 	}
+	go c.writeLoop()
+	return c
 }
 
 func (c *Client) Send(msg game.OutgoingMessage) error {
@@ -36,15 +60,65 @@ func (c *Client) Send(msg game.OutgoingMessage) error {
 	return c.SendRaw(data)
 }
 
-// SendRaw sends an already-encoded message.
+var (
+	errClosed  = errors.New("connection closed")
+	errTooSlow = errors.New("send queue full")
+)
+
+// SendRaw queues an already-encoded message. It never blocks: if the queue
+// is full the client is disconnected.
 func (c *Client) SendRaw(data []byte) error {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	// A client that stops reading must not block senders forever; on timeout
-	// the library closes the connection, which ends the client's read loop.
+	select {
+	case <-c.done:
+		return errClosed
+	default:
+	}
+	select {
+	case c.out <- data:
+		return nil
+	default:
+		c.closeWith(websocket.StatusTryAgainLater, TooSlow)
+		return errTooSlow
+	}
+}
+
+// writeLoop writes queued messages until the client is closed, then writes
+// whatever is still queued (such as the reason for a kick) and closes the
+// connection.
+func (c *Client) writeLoop() {
+	for {
+		select {
+		case data := <-c.out:
+			if !c.write(data) {
+				return
+			}
+		case <-c.done:
+			for {
+				select {
+				case data := <-c.out:
+					if !c.write(data) {
+						return
+					}
+				default:
+					c.conn.Close(c.closeStatus, c.closeReason)
+					return
+				}
+			}
+		}
+	}
+}
+
+// write writes one message. On failure the connection is closed at once,
+// which ends the client's read loop.
+func (c *Client) write(data []byte) bool {
 	ctx, cancel := context.WithTimeout(context.Background(), writeTimeout)
 	defer cancel()
-	return c.conn.Write(ctx, websocket.MessageText, data)
+	if err := c.conn.Write(ctx, websocket.MessageText, data); err != nil {
+		c.closeOnce.Do(func() { close(c.done) })
+		c.conn.CloseNow()
+		return false
+	}
+	return true
 }
 
 func (c *Client) ReadMessage(ctx context.Context) (game.IncomingMessage, error) {
@@ -55,13 +129,23 @@ func (c *Client) ReadMessage(ctx context.Context) (game.IncomingMessage, error) 
 	return DecodeMessage(data)
 }
 
+// Close closes the connection normally, once queued messages are written.
 func (c *Client) Close() {
-	c.conn.Close(websocket.StatusNormalClosure, "")
+	c.closeWith(websocket.StatusNormalClosure, "")
 }
 
-// CloseWith closes the connection with a policy-violation status and reason.
+// CloseWith closes the connection with a policy-violation status and reason,
+// once queued messages are written. The frontend doesn't reconnect after it.
 func (c *Client) CloseWith(reason string) {
-	c.conn.Close(websocket.StatusPolicyViolation, reason)
+	c.closeWith(websocket.StatusPolicyViolation, reason)
+}
+
+func (c *Client) closeWith(status websocket.StatusCode, reason string) {
+	c.closeOnce.Do(func() {
+		c.closeStatus = status
+		c.closeReason = reason
+		close(c.done)
+	})
 }
 
 // ClientRegistry tracks all connected clients.
@@ -99,7 +183,7 @@ func (cr *ClientRegistry) Remove(c *Client) bool {
 }
 
 // Disconnect tells a player they were removed from their game and closes
-// their connection. It may block, so call it in its own goroutine.
+// their connection.
 func (cr *ClientRegistry) Disconnect(playerID, reason string) {
 	c := cr.Get(playerID)
 	if c == nil {
@@ -125,7 +209,7 @@ func (cr *ClientRegistry) SendTo(playerID string, msg game.OutgoingMessage) {
 // BroadcastToGame sends msg to every client in a game. The message is
 // encoded here, synchronously, because it may reference live game state
 // (player lists, score maps) that the caller holds the game lock for;
-// encoding it in the send goroutines would race with later game updates.
+// encoding it in the clients' writer goroutines would race with later game updates.
 func (cr *ClientRegistry) BroadcastToGame(gameCode string, msg game.OutgoingMessage) {
 	data, err := EncodeMessage(msg)
 	if err != nil {
@@ -136,7 +220,7 @@ func (cr *ClientRegistry) BroadcastToGame(gameCode string, msg game.OutgoingMess
 	defer cr.mu.RUnlock()
 	for _, c := range cr.clients {
 		if c.GameCode == gameCode {
-			go c.SendRaw(data)
+			c.SendRaw(data)
 		}
 	}
 }

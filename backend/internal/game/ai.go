@@ -22,6 +22,11 @@ const (
 	maxNotes = 10
 	// maxSayLen caps an AI chat line, in characters.
 	maxSayLen = 240
+	// maxAICallsPerGame caps the calls to the brain (the paid AI API) in one
+	// game; past it the rule-based brain plays the AI knights. A full game
+	// usually takes far fewer, so this only stops a game being stretched
+	// out, with endless chat, to run up the bill.
+	maxAICallsPerGame = 400
 )
 
 // speakRequest is an AI knight waiting for its turn to speak.
@@ -101,9 +106,10 @@ func (g *Game) askAI(seat int, kind agent.Kind) {
 			return
 		}
 		s := g.situation(seat, kind)
+		useBrain := g.reserveAICall(s)
 		g.mu.Unlock()
 
-		d := g.decide(s)
+		d := g.decide(s, useBrain)
 
 		g.mu.Lock()
 		defer g.mu.Unlock()
@@ -130,10 +136,28 @@ func trivial(s *agent.Situation) bool {
 	return false
 }
 
-// decide asks the brain, falling back to the rule-based brain if it fails.
-// It is called without the game lock.
-func (g *Game) decide(s *agent.Situation) agent.Decision {
+// reserveAICall reports whether the brain should make the decision for s,
+// and if so counts the call against the game's cap. Called with the lock
+// held.
+func (g *Game) reserveAICall(s *agent.Situation) bool {
 	if g.brain == nil || trivial(s) {
+		return false
+	}
+	if g.aiCalls >= maxAICallsPerGame {
+		if g.aiCalls == maxAICallsPerGame {
+			log.Printf("[game %s] reached %d AI calls; the rule-based brain plays on", g.Code, maxAICallsPerGame)
+			g.aiCalls++ // log once
+		}
+		return false
+	}
+	g.aiCalls++
+	return true
+}
+
+// decide asks the brain if useBrain is set, falling back to the rule-based
+// brain if it fails. It is called without the game lock.
+func (g *Game) decide(s *agent.Situation, useBrain bool) agent.Decision {
+	if !useBrain {
 		return agent.DecideHeuristic(s)
 	}
 	ctx, cancel := context.WithTimeout(g.ctx, aiTimeout)
@@ -419,8 +443,9 @@ func (g *Game) pumpSpeech() {
 			if !g.stopped && g.eng != nil && g.eng.Step == step && g.chatOpen() && g.eng.Alive[req.seat] {
 				s := g.situation(req.seat, agent.KindSpeak)
 				s.Speak = req.reason
+				useBrain := g.reserveAICall(s)
 				g.mu.Unlock()
-				d = g.decide(s)
+				d = g.decide(s, useBrain)
 				ok = true
 				g.mu.Lock()
 			}

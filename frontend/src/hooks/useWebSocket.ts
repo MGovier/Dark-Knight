@@ -5,6 +5,7 @@ import { ServerMessage } from '../lib/protocol';
 // status 1008). A connection closed this way is not retried.
 export const CLOSE_INVALID_SESSION = 'invalid session';
 export const CLOSE_CONNECTED_ELSEWHERE = 'connected elsewhere';
+export const CLOSE_TOO_MANY_MESSAGES = 'too many messages';
 const CLOSE_POLICY_VIOLATION = 1008;
 
 // The server keeps a dropped player's place for 30 seconds, and after that
