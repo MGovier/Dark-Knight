@@ -3,8 +3,8 @@ module darkknight
 go 1.27.0
 
 require (
-	github.com/anthropics/anthropic-sdk-go/v2 v2.24.0
-	github.com/coder/websocket v1.8.16
+	github.com/anthropics/anthropic-sdk-go/v2 v2.26.0
+	github.com/coder/websocket v1.8.17
 	github.com/google/uuid v1.6.0
 )
 
@@ -26,4 +26,5 @@ require (
 	go.opentelemetry.io/otel/trace v1.33.0 // indirect
 	go.yaml.in/yaml/v4 v4.0.0-rc.2 // indirect
 	golang.org/x/sync v0.16.0 // indirect
+	golang.org/x/text v0.27.0 // indirect
 )
